@@ -1,0 +1,17 @@
+{
+  "name": "jourtempo",
+  "version": "0.1.0",
+  "description": "Couleur Tempo EDF du jour et de demain, jours EJP et jours PP, depuis l'API gratuite et sans clé de Jour Tempo",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
+  "files": ["index.js", "index.d.ts", "README.md", "LICENSE"],
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test" },
+  "keywords": ["tempo", "edf", "rte", "ejp", "electricite", "electricity", "france", "home-automation"],
+  "homepage": "https://jourtempo.fr/api/",
+  "repository": { "type": "git", "url": "git+https://github.com/jourtempo/jourtempo-js.git" },
+  "author": "Jour Tempo",
+  "license": "MIT"
+}
