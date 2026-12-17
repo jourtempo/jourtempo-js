@@ -109,8 +109,11 @@ test("panne : au plus une lecture par minute, et une seule pour des appels simul
 });
 
 test("compteur et PP périmés : null", async () => {
-  const ppRouge = { ...donnees["pp.json"], demain: { date: "2026-12-08", code: "pp" }, calendrier: { "2026-12-08": "pp" } };
+  // Le 8 à 11 h, demain = le 9 : signal PP positif tant que la réponse est valable (jusqu'au 8 à midi).
+  const ppRouge = { ...donnees["pp.json"], calendrier: { "2026-12-09": "pp" } };
   const f = async (url) => ({ ok: true, json: async () => (url.endsWith("pp.json") ? ppRouge : donnees["tempo.json"]) });
+  assert.equal(await jt.ppDemain(a("2026-12-08T11:00:00+01:00", { fetchImpl: f })), true);
+  assert.equal(await jt.joursRestants("rouge", a("2026-12-08T11:00:00+01:00", { fetchImpl: f })), 19);
   const o = a("2026-12-08T12:30:00+01:00", { fetchImpl: f });
   assert.equal(await jt.joursRestants("rouge", o), null);
   assert.equal(await jt.ppDemain(o), null);
@@ -152,10 +155,58 @@ test("une lecture commencée à 5 h 59 et finie à 6 h donne la couleur de 6 h",
   assert.equal(await jt.couleurAujourdhui({ fetchImpl: lente }), "rouge");
 });
 
-test("une lecture qui ne répond pas est abandonnée au bout de 15 secondes", async (t) => {
+test("une lecture qui ne répond pas est abandonnée au bout de 15 secondes, pas avant", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-12-07T08:00:00+01:00") });
-  const muette = (url, init) => new Promise((_, refuse) => init.signal.addEventListener("abort", () => refuse(new Error("abandon"))));
+  let signal;
+  const muette = (url, init) => new Promise((_, refuse) => {
+    signal = init.signal;
+    signal.addEventListener("abort", () => refuse(new Error("abandon")));
+  });
   const resultat = jt.couleurAujourdhui({ fetchImpl: muette });
-  t.mock.timers.tick(15000);
+  await Promise.resolve();
+  assert.ok(signal, "signal transmis");
+  t.mock.timers.tick(14999);
+  assert.equal(signal.aborted, false, "pas d'abandon à 14,999 s");
+  t.mock.timers.tick(1);
+  assert.equal(signal.aborted, true, "abandon à 15 s");
   assert.equal(await resultat, "inconnu");
+});
+
+test("relevé dès l'échéance, sans minute d'attente", async () => {
+  const vieux = { ...donnees["tempo.json"], perime_apres: "2026-12-07T12:00:00+01:00" };
+  const neuf = { ...donnees["tempo.json"], perime_apres: "2026-12-08T12:00:00+01:00" };
+  assert.equal(await jt.couleurAujourdhui(a("2026-12-07T11:59:50+01:00", { fetchImpl: async () => ({ ok: true, json: async () => vieux }) })), "rouge");
+  assert.equal(await jt.couleurAujourdhui(a("2026-12-07T12:00:01+01:00", { fetchImpl: async () => ({ ok: true, json: async () => neuf }) })), "rouge");
+});
+
+test("appels qui se chevauchent : un seul téléchargement", async () => {
+  let n = 0;
+  const f = async (url) => { n++; return { ok: true, json: async () => donnees[url.split("/").pop()] }; };
+  const premier = jt.couleurAujourdhui(a("2026-12-07T08:00:00+01:00", { fetchImpl: f }));
+  for (let i = 0; i < 3; i++) await Promise.resolve();
+  const second = jt.couleurAujourdhui(a("2026-12-07T08:00:00+01:00", { fetchImpl: f }));
+  assert.deepEqual(await Promise.all([premier, second]), ["rouge", "rouge"]);
+  assert.equal(n, 1);
+});
+
+test("réponse sans échéance : nouvel essai au bout d'une minute", async () => {
+  const { perime_apres: _, ...sans } = donnees["tempo.json"];
+  assert.equal(await jt.couleurAujourdhui(a("2026-12-07T06:01:00+01:00", { fetchImpl: async () => ({ ok: true, json: async () => sans }) })), "inconnu");
+  assert.equal(await jt.couleurAujourdhui(a("2026-12-07T06:02:00+01:00")), "rouge");
+});
+
+test("échéances impossibles refusées", async () => {
+  for (const faux of ["2027-02-30T12:00:00+01:00", "2026-12-08T12:00:00+01:60", "2026-12-08T12:00:00+0100", "demain"]) {
+    jt.viderCache();
+    const d = { ...donnees["tempo.json"], perime_apres: faux };
+    assert.equal(await jt.couleurAujourdhui(a("2026-12-07T08:00:00+01:00", { fetchImpl: async () => ({ ok: true, json: async () => d }) })), "inconnu", faux);
+  }
+});
+
+test("PP : code vide dans le calendrier, bloc daté positif ; attribution absente", async () => {
+  const p = { ...donnees["pp.json"], calendrier: { "2026-12-08": "" }, demain: { date: "2026-12-08", code: "pp" } };
+  assert.equal(await jt.ppDemain(a("2026-12-07T08:00:00+01:00", { fetchImpl: async () => ({ ok: true, json: async () => p }) })), true);
+  jt.viderCache();
+  const { attribution: _, ...sans } = donnees["tempo.json"];
+  assert.match(await jt.attribution("tempo.json", a("2026-12-07T08:00:00+01:00", { fetchImpl: async () => ({ ok: true, json: async () => sans }) })), /Jour Tempo/);
 });

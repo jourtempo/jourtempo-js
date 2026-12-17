@@ -21,7 +21,7 @@ console.log(await attribution()); // mention de source à afficher
 
 - Aucune dépendance (utilise `fetch`), types TypeScript inclus.
 - Les réponses restent en mémoire 15 minutes : appelez les fonctions aussi souvent que vous voulez. En panne, au plus
-  une nouvelle tentative par minute ; une lecture est abandonnée au bout de 15 secondes.
+  une nouvelle tentative par minute (`rafraichir: true` force une lecture, même pendant cette minute) ; une lecture est abandonnée au bout de 15 secondes.
 - Source en panne, réponse illisible ou donnée périmée (`perime_apres` passé) : les fonctions rendent `"inconnu"` ou
   `null`, sans exception. Seules `tempo()`, `ejp()`, `pp()` et `attribution()` lèvent `JourTempoErreur` quand aucune
   réponse n'a encore pu être lue. Pour piloter un appareil, décidez ce qu'il fait quand la valeur est inconnue.
