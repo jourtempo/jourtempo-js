@@ -58,8 +58,11 @@ async function telecharger(fichier, fetchImpl) {
 async function lire(fichier, { rafraichir = false, fetchImpl = globalThis.fetch, maintenant } = {}) {
   let entree = cache.get(fichier);
   const avant = (maintenant ?? new Date()).getTime();
-  // Une réponse fraîche sert tout de suite, même pendant une actualisation forcée.
-  if (!rafraichir && entree?.donnees && avant < entree.relire) return entree.donnees;
+  // Une réponse fraîche sert tout de suite, même pendant une actualisation forcée (mais pas une réponse
+  // déjà périmée, gardée seulement pendant la pause d'une minute : on attend alors la lecture en cours).
+  if (!rafraichir && entree?.donnees && avant < entree.relire && (!entree.enCours || avant < limite(entree.donnees))) {
+    return entree.donnees;
+  }
   // Un seul téléchargement à la fois par fichier : les appels qui se chevauchent attendent le même.
   if (entree?.enCours) return entree.enCours;
   if (!rafraichir && entree) {

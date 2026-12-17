@@ -251,3 +251,16 @@ test("un corps qui n'arrive pas est abandonné au bout de 15 secondes", async (t
   assert.equal(await resultat, "inconnu");
 });
 
+test("pendant une actualisation forcée, une réponse déjà périmée n'est pas servie comme fraîche", async () => {
+  const vieux = { ...donnees["tempo.json"], perime_apres: "2026-12-07T12:00:00+01:00" };
+  await jt.couleurAujourdhui(a("2026-12-07T12:00:01+01:00", { fetchImpl: async () => ({ ok: true, json: async () => vieux }) }));
+  let repondre;
+  const lente = () => new Promise((r) => { repondre = () => r({ ok: true, json: async () => donnees["tempo.json"] }); });
+  const force = jt.tempo(a("2026-12-07T12:00:02+01:00", { fetchImpl: lente, rafraichir: true }));
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  const lecture = jt.couleurAujourdhui(a("2026-12-07T12:00:02+01:00"));
+  repondre();
+  await force;
+  assert.equal(await lecture, "rouge");
+});
+
