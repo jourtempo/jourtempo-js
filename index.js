@@ -24,7 +24,8 @@ function jourFacture(debut, decalage, maintenant) {
 const bloc = (donnees, jour) => [donnees.aujourdhui, donnees.demain].find((b) => b?.date === jour);
 const ATTRIBUTION = "Données : RTE et EDF, via Jour Tempo (https://jourtempo.fr/api/)";
 // Date complète avec fuseau, comme l'écrit l'API : 2026-12-18T12:00:00+01:00
-const DATE_HEURE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,6})?(?:Z|[+-](\d{2}):(\d{2}))$/;
+// (heures 00 à 23, au plus trois décimales : même règle que le paquet Python)
+const DATE_HEURE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(?:Z|[+-](\d{2}):(\d{2}))$/;
 /** Instant de perime_apres en millisecondes, ou NaN si absente, incomplète ou impossible (30 février…). */
 function limite(donnees) {
   const texte = donnees?.perime_apres;
@@ -56,11 +57,12 @@ async function telecharger(fichier, fetchImpl) {
 
 async function lire(fichier, { rafraichir = false, fetchImpl = globalThis.fetch, maintenant } = {}) {
   let entree = cache.get(fichier);
+  const avant = (maintenant ?? new Date()).getTime();
+  // Une réponse fraîche sert tout de suite, même pendant une actualisation forcée.
+  if (!rafraichir && entree?.donnees && avant < entree.relire) return entree.donnees;
   // Un seul téléchargement à la fois par fichier : les appels qui se chevauchent attendent le même.
   if (entree?.enCours) return entree.enCours;
-  const avant = (maintenant ?? new Date()).getTime();
   if (!rafraichir && entree) {
-    if (entree.donnees && avant < entree.relire) return entree.donnees;
     const depuisEchec = avant - (entree.echec ?? -Infinity);
     if (depuisEchec >= 0 && depuisEchec < PAUSE_MS) {
       if (entree.donnees) return entree.donnees;
@@ -72,13 +74,14 @@ async function lire(fichier, { rafraichir = false, fetchImpl = globalThis.fetch,
     cache.set(fichier, entree);
   }
   const operation = (async () => {
+    await null; // la promesse est enregistrée avant que fetchImpl ne s'exécute (fournisseur réentrant)
     let donnees;
     try {
       donnees = await telecharger(fichier, fetchImpl);
     } catch (erreur) {
       entree.echec = (maintenant ?? new Date()).getTime();
       if (entree.donnees) return entree.donnees;
-      throw new JourTempoErreur(`Jour Tempo : ${fichier} illisible (${erreur.message})`, { cause: erreur });
+      throw new JourTempoErreur(`Jour Tempo : ${fichier} illisible (${erreur?.message ?? String(erreur)})`, { cause: erreur });
     }
     const recu = (maintenant ?? new Date()).getTime();
     const fin = limite(donnees);
@@ -133,9 +136,13 @@ export const couleurAujourdhui = (options) => couleur(0, options);
 export const couleurDemain = (options) => couleur(1, options);
 /** Jours restants de la couleur donnée dans la saison en cours, null si inconnu. */
 export async function joursRestants(couleur = "rouge", options) {
+  if (!COULEURS.includes(couleur)) return null;
   const [donnees] = await valide("tempo.json", options);
-  const restants = donnees?.saison?.compteurs?.[couleur]?.restants;
-  return Number.isInteger(restants) && restants >= 0 ? restants : null;
+  const compteur = donnees?.saison?.compteurs?.[couleur];
+  const restants = compteur?.restants;
+  if (!Number.isSafeInteger(restants) || restants < 0) return null;
+  // plus de jours restants que le quota de la saison : compteur faux
+  return typeof compteur.quota === "number" && restants > compteur.quota ? null : restants;
 }
 async function ejpJour(decalage, options = {}) {
   const [donnees, instant] = await valide("ejp.json", options);

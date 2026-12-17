@@ -210,3 +210,44 @@ test("PP : code vide dans le calendrier, bloc daté positif ; attribution absent
   const { attribution: _, ...sans } = donnees["tempo.json"];
   assert.match(await jt.attribution("tempo.json", a("2026-12-07T08:00:00+01:00", { fetchImpl: async () => ({ ok: true, json: async () => sans }) })), /Jour Tempo/);
 });
+
+test("échéances hors règle commune (24:00, quatre décimales) refusées, trois décimales acceptées", async () => {
+  for (const [ech, attendu] of [["2026-12-08T24:00:00Z", "inconnu"], ["2026-12-08T12:00:00.1234+01:00", "inconnu"],
+    ["2026-12-08T12:00:00.250+01:00", "rouge"]]) {
+    jt.viderCache();
+    const d = { ...donnees["tempo.json"], perime_apres: ech };
+    assert.equal(await jt.couleurAujourdhui(a("2026-12-07T08:00:00+01:00", { fetchImpl: async () => ({ ok: true, json: async () => d }) })), attendu, ech);
+  }
+});
+
+test("une actualisation forcée en cours ne bloque pas une lecture ordinaire", async () => {
+  assert.equal(await jt.couleurAujourdhui(a("2026-12-07T08:00:00+01:00")), "rouge");
+  const muette = () => new Promise(() => {});
+  jt.tempo(a("2026-12-07T08:00:01+01:00", { fetchImpl: muette, rafraichir: true })).catch(() => {});
+  await Promise.resolve();
+  assert.equal(await jt.couleurAujourdhui(a("2026-12-07T08:00:02+01:00")), "rouge");
+});
+
+test("rejet sans motif : inconnu, pas d'exception", async () => {
+  for (const motif of [null, undefined]) {
+    jt.viderCache();
+    assert.equal(await jt.couleurAujourdhui(a("2026-12-07T08:00:00+01:00", { fetchImpl: () => Promise.reject(motif) })), "inconnu");
+  }
+});
+
+test("compteur borné par le quota ; couleur inconnue", async () => {
+  const d = { ...donnees["tempo.json"], saison: { compteurs: { rouge: { quota: 22, restants: 999 } } } };
+  const o = a("2026-12-07T08:00:00+01:00", { fetchImpl: async () => ({ ok: true, json: async () => d }) });
+  assert.equal(await jt.joursRestants("rouge", o), null);
+  assert.equal(await jt.joursRestants("violet", o), null);
+});
+
+test("un corps qui n'arrive pas est abandonné au bout de 15 secondes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-12-07T08:00:00+01:00") });
+  const corpsMuet = async (url, init) => ({ ok: true, json: () => new Promise((_, refuse) => init.signal.addEventListener("abort", () => refuse(new Error("abandon")))) });
+  const resultat = jt.couleurAujourdhui({ fetchImpl: corpsMuet });
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  t.mock.timers.tick(15000);
+  assert.equal(await resultat, "inconnu");
+});
+
