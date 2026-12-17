@@ -20,9 +20,18 @@ console.log(await attribution()); // mention de source à afficher
 ```
 
 - Aucune dépendance (utilise `fetch`), types TypeScript inclus.
-- Les réponses restent en mémoire 15 minutes : appelez les fonctions aussi souvent que vous voulez.
+- Les réponses restent en mémoire 15 minutes : appelez les fonctions aussi souvent que vous voulez. En panne, au plus
+  une nouvelle tentative par minute ; une lecture est abandonnée au bout de 15 secondes.
+- Source en panne, réponse illisible ou donnée périmée (`perime_apres` passé) : les fonctions rendent `"inconnu"` ou
+  `null`, sans exception. Seules `tempo()`, `ejp()`, `pp()` et `attribution()` lèvent `JourTempoErreur` quand aucune
+  réponse n'a encore pu être lue. Pour piloter un appareil, décidez ce qu'il fait quand la valeur est inconnue.
+- `ejpAujourdhui()` dit si le jour est un jour EJP ; la pointe, elle, va de 7 h à 1 h le lendemain.
 - « Aujourd'hui » et « demain » suivent la facture, à l'heure de Paris : Tempo va de 6 h à 6 h, la pointe d'un jour EJP
   de 7 h à 1 h. À 3 h du matin, « aujourd'hui » reste donc la couleur de la veille.
+
+**Version 0.3.0** : une panne ou une réponse illisible rend `"inconnu"` ou `null` au lieu d'une exception ; les compteurs
+et le jour PP ne sont plus lus dans une réponse périmée ; `ppDemain()` vise bien le lendemain juste après minuit ;
+`joursRestants()` rend `null` si le compteur est inconnu ; l'heure est relue après la réponse du réseau.
 
 **Version 0.2.0** : deux corrections. La bascule se fait à 6 h (vers minuit auparavant), et un programme lancé la nuit voit
 bien la couleur annoncée le matin (la réponse restait en mémoire jusqu'au lendemain midi). Nouveau : `ejpAujourdhui()`.

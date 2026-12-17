@@ -1,13 +1,18 @@
 // Client JavaScript de l'API gratuite de Jour Tempo (https://jourtempo.fr/api/).
 // Couleur Tempo d'aujourd'hui et de demain (RTE), jours EJP (EDF) et jours PP (RTE), sans clé ni compte.
-// Les réponses restent en mémoire 15 minutes. « Aujourd'hui » et « demain » suivent le jour de la facture, à l'heure de
+// Les réponses restent en mémoire 15 minutes. Panne ou donnée périmée : "inconnu" ou null, sans exception. « Aujourd'hui » et « demain » suivent le jour de la facture, à l'heure de
 // Paris : Tempo va de 6 h à 6 h, la pointe d'un jour EJP de 7 h à 1 h.
 // Condition de réutilisation des données : citer la source (champ « attribution »).
 
 export const BASE_URL = "https://jourtempo.fr/api/v1/";
 const MEMOIRE_MS = 15 * 60000; // la couleur de demain tombe en cours de matinée, un jour EJP peut changer le soir
+const PAUSE_MS = 60000; // jamais plus d'une lecture par minute et par fichier, même en panne
+const DELAI_MS = 15000; // délai maximal d'une lecture
 const COULEURS = ["bleu", "blanc", "rouge"];
-const cache = new Map();
+const cache = new Map(); // fichier -> { donnees, relire, echec }
+
+/** Source injoignable ou réponse illisible, sans réponse précédente en mémoire. */
+export class JourTempoErreur extends Error {}
 
 /** Date (AAAA-MM-JJ) du jour en cours sur la facture quand il commence à `debut` heures, plus `decalage` jours. */
 function jourFacture(debut, decalage, maintenant) {
@@ -17,18 +22,70 @@ function jourFacture(debut, decalage, maintenant) {
   return d.toISOString().slice(0, 10);
 }
 const bloc = (donnees, jour) => [donnees.aujourdhui, donnees.demain].find((b) => b?.date === jour);
-const valable = (donnees, maintenant) => !(maintenant.getTime() >= Date.parse(donnees.perime_apres));
+// Valable seulement si perime_apres est une date complète avec son fuseau, pas encore passée.
+const AVEC_FUSEAU = /(Z|[+-]\d\d:\d\d)$/;
+const valable = (donnees, maintenant) =>
+  typeof donnees?.perime_apres === "string" && AVEC_FUSEAU.test(donnees.perime_apres) &&
+  maintenant.getTime() < Date.parse(donnees.perime_apres);
+// L'heure de la décision est lue APRÈS la réponse du réseau (sauf heure imposée par les tests).
+const heure = (options) => options?.maintenant ?? new Date();
 
-async function lire(fichier, { rafraichir = false, fetchImpl = globalThis.fetch, maintenant = new Date() } = {}) {
+async function telecharger(fichier, fetchImpl) {
+  const arret = new AbortController();
+  const minuteur = setTimeout(() => arret.abort(), DELAI_MS);
+  try {
+    const reponse = await fetchImpl(BASE_URL + fichier, { headers: { Accept: "application/json" }, signal: arret.signal });
+    if (!reponse.ok) throw new Error(`HTTP ${reponse.status}`);
+    const donnees = await reponse.json();
+    if (donnees === null || typeof donnees !== "object" || Array.isArray(donnees)) throw new Error("réponse inattendue");
+    return donnees;
+  } finally {
+    clearTimeout(minuteur);
+  }
+}
+
+async function lire(fichier, { rafraichir = false, fetchImpl = globalThis.fetch, maintenant } = {}) {
+  const avant = (maintenant ?? new Date()).getTime();
   const enMemoire = cache.get(fichier);
-  if (!rafraichir && enMemoire && maintenant.getTime() < enMemoire.perime) return enMemoire.donnees;
-  const reponse = await fetchImpl(BASE_URL + fichier, { headers: { Accept: "application/json" } });
-  if (!reponse.ok) throw new Error(`Jour Tempo : ${fichier} a répondu ${reponse.status}`);
-  const donnees = await reponse.json();
-  const limite = Date.parse(donnees.perime_apres);
-  const perime = maintenant.getTime() + MEMOIRE_MS;
-  cache.set(fichier, { donnees, perime: Number.isNaN(limite) ? perime : Math.min(perime, limite) });
-  return donnees;
+  if (!rafraichir && enMemoire) {
+    if (enMemoire.donnees && avant < enMemoire.relire) return enMemoire.donnees;
+    const depuisEchec = avant - (enMemoire.echec ?? -Infinity);
+    if (depuisEchec >= 0 && depuisEchec < PAUSE_MS) {
+      if (enMemoire.donnees) return enMemoire.donnees;
+      throw new JourTempoErreur(`Jour Tempo : ${fichier} injoignable, nouvel essai dans une minute`);
+    }
+  }
+  if (!enMemoire?.enCours) {
+    // Un seul téléchargement à la fois par fichier : les appels simultanés attendent le même.
+    const entree = cache.get(fichier) ?? { donnees: null, relire: 0, echec: null };
+    entree.enCours = telecharger(fichier, fetchImpl).finally(() => { entree.enCours = null; });
+    cache.set(fichier, entree);
+  }
+  const entree = cache.get(fichier);
+  try {
+    const donnees = await entree.enCours;
+    const apres = (maintenant ?? new Date()).getTime();
+    const limite = Date.parse(donnees.perime_apres);
+    const relire = Number.isNaN(limite) ? apres + MEMOIRE_MS : Math.min(apres + MEMOIRE_MS, limite);
+    Object.assign(entree, { donnees, relire: Math.max(relire, apres + PAUSE_MS), echec: null });
+    return donnees;
+  } catch (erreur) {
+    entree.echec = (maintenant ?? new Date()).getTime();
+    if (entree.donnees) return entree.donnees;
+    throw new JourTempoErreur(`Jour Tempo : ${fichier} illisible (${erreur.message})`, { cause: erreur });
+  }
+}
+
+/** Réponse encore valable, ou null (panne, réponse périmée ou sans date de validité). */
+async function valide(fichier, options) {
+  let donnees;
+  try {
+    donnees = await lire(fichier, options);
+  } catch (erreur) {
+    if (erreur instanceof JourTempoErreur) return null;
+    throw erreur;
+  }
+  return valable(donnees, heure(options)) ? donnees : null;
 }
 
 /** Réponse complète de tempo.json (aujourd'hui, demain, saison, calendrier). */
@@ -39,37 +96,43 @@ export const ejp = (options) => lire("ejp.json", options);
 export const pp = (options) => lire("pp.json", options);
 
 async function couleur(decalage, options = {}) {
-  const maintenant = options.maintenant ?? new Date();
-  const donnees = await tempo({ ...options, maintenant });
-  if (!valable(donnees, maintenant)) return "inconnu";
-  const jour = jourFacture(6, decalage, maintenant);
-  const code = bloc(donnees, jour)?.code ?? donnees.calendrier?.[jour];
+  const donnees = await valide("tempo.json", options);
+  if (!donnees) return "inconnu";
+  const jour = jourFacture(6, decalage, heure(options));
+  let code = donnees.calendrier?.[jour];
+  if (!COULEURS.includes(code)) code = bloc(donnees, jour)?.code;
   return COULEURS.includes(code) ? code : "inconnu";
 }
-/** Couleur facturée en ce moment (de 6 h à 6 h) : "bleu", "blanc", "rouge", ou "inconnu" si la source est en panne. */
+/** Couleur facturée en ce moment (de 6 h à 6 h) : "bleu", "blanc", "rouge", ou "inconnu" (panne, donnée périmée). */
 export const couleurAujourdhui = (options) => couleur(0, options);
-/** Couleur du jour Tempo suivant : "bleu", "blanc", "rouge", ou "inconnu" avant l'annonce de RTE. */
+/** Couleur du jour Tempo suivant : "bleu", "blanc", "rouge", ou "inconnu" avant l'annonce de RTE (ou en panne). */
 export const couleurDemain = (options) => couleur(1, options);
-/** Jours restants de la couleur donnée dans la saison en cours. */
+/** Jours restants de la couleur donnée dans la saison en cours, null si inconnu. */
 export async function joursRestants(couleur = "rouge", options) {
-  return Number((await tempo(options)).saison.compteurs[couleur].restants);
+  const restants = (await valide("tempo.json", options))?.saison?.compteurs?.[couleur]?.restants;
+  return Number.isInteger(restants) && restants >= 0 ? restants : null;
 }
 async function ejpJour(decalage, options = {}) {
-  const maintenant = options.maintenant ?? new Date();
-  const donnees = await ejp({ ...options, maintenant });
-  if (!valable(donnees, maintenant)) return null;
-  const jour = jourFacture(1, decalage, maintenant);
-  const b = bloc(donnees, jour);
-  if (b) return ({ ejp: true, normal: false })[b.code] ?? null;
-  return donnees.jours?.[jour]?.ejp ?? null;
+  const donnees = await valide("ejp.json", options);
+  if (!donnees) return null;
+  const jour = jourFacture(1, decalage, heure(options));
+  const etat = donnees.jours?.[jour]?.ejp;
+  if (typeof etat === "boolean") return etat;
+  const code = bloc(donnees, jour)?.code;
+  return code === "ejp" ? true : code === "normal" ? false : null;
 }
-/** true si aujourd'hui (jusqu'à 1 h du matin) est un jour EJP, false sinon, null si pas publié ou hors saison. */
+/** true si aujourd'hui (jusqu'à 1 h du matin) est un jour EJP, false sinon, null si pas publié, hors saison ou en panne.
+ * C'est le jour EJP, pas la pointe : la pointe va de 7 h à 1 h le lendemain. */
 export const ejpAujourdhui = (options) => ejpJour(0, options);
-/** true si demain est un jour EJP, false sinon, null si pas encore publié ou hors saison. */
+/** true si demain est un jour EJP, false sinon, null si pas encore publié, hors saison ou en panne. */
 export const ejpDemain = (options) => ejpJour(1, options);
-/** true si demain est un jour de pointe PP, false sinon, null si pas encore publié. */
-export async function ppDemain(options) {
-  return ({ pp: true, "non-pp": false, "non-eligible": false })[(await pp(options)).demain.code] ?? null;
+/** true si demain (date du calendrier, à Paris) est un jour de pointe PP, false sinon, null si pas encore publié ou en panne. */
+export async function ppDemain(options = {}) {
+  const donnees = await valide("pp.json", options);
+  if (!donnees) return null;
+  const jour = jourFacture(0, 1, heure(options));
+  const code = donnees.calendrier?.[jour] ?? bloc(donnees, jour)?.code;
+  return code === "pp" ? true : code === "non-pp" || code === "non-eligible" ? false : null;
 }
 /** Mention de source à afficher avec les données. */
 export async function attribution(fichier = "tempo.json", options) { return (await lire(fichier, options)).attribution; }
